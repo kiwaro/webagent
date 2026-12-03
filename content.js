@@ -59,6 +59,11 @@
 // ==/UserScript==
 
 (function () {
+// Settings live in chrome.storage.local and an in-memory copy inside the extension's isolated world.
+// Nothing is written to the page's localStorage, which the site itself can read.
+let __nxStore = Object.create(null);
+
+const __webagentMain = function () {
   "use strict";
 
   // Prevent multiple injections / duplicate timer intervals from freezing the tab or iframes
@@ -78,7 +83,7 @@
   if (typeof window !== "undefined") {
     if (typeof window.GM_setValue === "undefined") {
       window.GM_setValue = (k, v) => {
-        try { localStorage.setItem('__gm_' + k, typeof v === 'string' ? v : JSON.stringify(v)); } catch(e) {}
+        __nxStore[k] = v;
         if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
           try { chrome.storage.local.set({ [k]: v }); } catch(e) {}
         }
@@ -86,31 +91,14 @@
     }
     if (typeof window.GM_getValue === "undefined") {
       window.GM_getValue = (k, d) => {
-        try {
-          const v = localStorage.getItem('__gm_' + k);
-          if (v === null || v === undefined) return d;
-          try { return JSON.parse(v); } catch(_) { return v; }
-        } catch(e) { return d; }
+        const v = __nxStore[k];
+        if (v === null || v === undefined) return d;
+        if (typeof v === "string") { try { return JSON.parse(v); } catch(_) { return v; } }
+        return v;
       };
     }
     if (typeof window.GM_setClipboard === "undefined") {
       window.GM_setClipboard = (t) => { try { navigator.clipboard.writeText(t); } catch(e) {} };
-    }
-    // 自动与 chrome.storage.local 同步
-    if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-      try {
-        chrome.storage.local.get(null, (items) => {
-          if (items) {
-            for (const [k, v] of Object.entries(items)) {
-              try {
-                if (localStorage.getItem('__gm_' + k) === null) {
-                  localStorage.setItem('__gm_' + k, typeof v === 'string' ? v : JSON.stringify(v));
-                }
-              } catch(e) {}
-            }
-          }
-        });
-      } catch(e) {}
     }
 
     if (typeof window.GM_xmlhttpRequest === "undefined" || (typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendMessage === "function") || (window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === "function")) {
@@ -6565,5 +6553,30 @@ ${stepsText}
   setTimeout(init, 1500);
   setTimeout(init, 3000);
 
-  
+};
+
+// Only touch legacy WebAgent-owned keys, and only in the installed extension.
+if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k && /^__gm_(?:webagent_|nexus_)/.test(k)) localStorage.removeItem(k);
+    }
+  } catch (e) {}
+  try {
+    chrome.storage.local.get(null, (items) => {
+      __nxStore = Object.assign(Object.create(null), items || {});
+      __webagentMain();
+      chrome.storage.onChanged?.addListener((changes, area) => {
+        if (area !== "local") return;
+        for (const [key, change] of Object.entries(changes)) {
+          if (change.newValue === undefined) delete __nxStore[key];
+          else __nxStore[key] = change.newValue;
+        }
+      });
+    });
+    return;
+  } catch (e) {}
+}
+__webagentMain();
 })();
